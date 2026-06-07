@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# ============================================================
+#  open-terminal-here  (Ubuntu 24.04 | GNOME | Wayland | Nautilus 46)
+#
+#  Opens gnome-terminal at the current Nautilus folder.
+#  Uses gvfs metadata + D-Bus — works on Wayland.
+#
+#  Install:
+#    cp open-terminal-here-ubuntu24 ~/.local/bin/open-terminal-here
+#    chmod +x ~/.local/bin/open-terminal-here
+#
+#  Add a GNOME custom shortcut with command:
+#    /home/YOUR_USERNAME/.local/bin/open-terminal-here
+# ============================================================
+
+TARGET_DIR="$HOME"
+
+# ── Guard: Nautilus running? ──────────────────────────────────
+if ! pgrep -x nautilus &>/dev/null; then
+    gnome-terminal --working-directory="$TARGET_DIR"
+    exit 0
+fi
+
+# ── Method 1: gvfs metadata (most reliable on Wayland) ───────
+# Nautilus writes the current window location into gvfs metadata
+# as "metadata::nautilus-window-location" on the home directory.
+# We read it with `gio info`.
+
+GIO_META=$(gio info --attributes="metadata::*" "file://$HOME" 2>/dev/null)
+URI=$(echo "$GIO_META" \
+    | grep -i "nautilus-window-location\|nautilus-current-location" \
+    | awk '{print $NF}' | head -1)
+
+if [[ "$URI" == file://* ]]; then
+    TARGET_DIR=$(python3 -c \
+        "from urllib.parse import unquote; import sys; \
+         print(unquote(sys.argv[1][7:]))" "$URI" 2>/dev/null)
+fi
+
+# ── Method 2: D-Bus window scan (Nautilus 46) ────────────────
+# Nautilus 46 (GTK4) registers windows at /org/gnome/Nautilus/window/N
+# We iterate windows and try to read location via gtk.Actions
+if [[ -z "$TARGET_DIR" || ! -d "$TARGET_DIR" ]]; then
+    for i in 1 2 3 4 5; do
+        OBJ="/org/gnome/Nautilus/window/$i"
+        EXISTS=$(gdbus introspect --session \
+            --dest org.gnome.Nautilus \
+            --object-path "$OBJ" 2>/dev/null | head -1)
+        [[ -z "$EXISTS" ]] && continue
+
+        # Try enter-location action state — sometimes holds current URI
+        LOC=$(gdbus call --session \
+            --dest org.gnome.Nautilus \
+            --object-path "$OBJ" \
+            --method org.gtk.Actions.Describe \
+            "current-location-menu" 2>/dev/null \
+            | grep -oP "file://[^'\")\s]+" | head -1)
+
+        if [[ "$LOC" == file://* ]]; then
+            TARGET_DIR=$(python3 -c \
+                "from urllib.parse import unquote; import sys; \
+                 print(unquote(sys.argv[1][7:]))" "$LOC" 2>/dev/null)
+            [[ -d "$TARGET_DIR" ]] && break
+        fi
+    done
+fi
+
+# ── Method 3: gvfs-metadata binary file ──────────────────────
+# ~/.local/share/gvfs-metadata/home stores recent Nautilus locations
+# Parse with strings to extract the last file:// URI that is a directory
+if [[ -z "$TARGET_DIR" || ! -d "$TARGET_DIR" ]]; then
+    META_FILE="$HOME/.local/share/gvfs-metadata/home"
+    if [[ -f "$META_FILE" ]]; then
+        URI=$(strings "$META_FILE" 2>/dev/null \
+            | grep "^file://" \
+            | while read -r u; do
+                path=$(python3 -c \
+                    "from urllib.parse import unquote; import sys; \
+                     print(unquote(sys.argv[1][7:]))" "$u" 2>/dev/null)
+                [[ -d "$path" ]] && echo "$path" && break
+              done)
+        [[ -d "$URI" ]] && TARGET_DIR="$URI"
+    fi
+fi
+
+# ── Method 4: X11 fallback (if user chose Xorg session) ──────
+if [[ -z "$TARGET_DIR" || ! -d "$TARGET_DIR" ]]; then
+    if [[ "$XDG_SESSION_TYPE" == "x11" ]] && command -v xprop &>/dev/null; then
+        ACTIVE_ID_HEX=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | awk '{print $NF}')
+        ACTIVE_ID_DEC=$(printf "%d" "$ACTIVE_ID_HEX" 2>/dev/null)
+        ACTIVE_CLASS=$(xprop -id "$ACTIVE_ID_DEC" WM_CLASS 2>/dev/null | grep -i nautilus)
+
+        if [[ -n "$ACTIVE_CLASS" ]]; then
+            FOLDER_NAME=$(xprop -id "$ACTIVE_ID_DEC" _NET_WM_NAME 2>/dev/null \
+                | cut -d'"' -f2)
+        else
+            FOLDER_NAME=$(xdotool search --class nautilus 2>/dev/null \
+                | while read -r id; do
+                    name=$(xprop -id "$id" _NET_WM_NAME 2>/dev/null | cut -d'"' -f2)
+                    if [[ -n "$name" && "$name" != "org.gnome.Nautilus" ]]; then
+                        echo "$name"
+                        break
+                    fi
+                  done)
+        fi
+
+        if [[ -n "$FOLDER_NAME" ]]; then
+            case "$FOLDER_NAME" in
+                "Home"|"Files"|"$USER") TARGET_DIR="$HOME" ;;
+                "Desktop")    TARGET_DIR="$HOME/Desktop" ;;
+                "Downloads")  TARGET_DIR="$HOME/Downloads" ;;
+                "Documents")  TARGET_DIR="$HOME/Documents" ;;
+                "Pictures")   TARGET_DIR="$HOME/Pictures" ;;
+                "Videos")     TARGET_DIR="$HOME/Videos" ;;
+                "Music")      TARGET_DIR="$HOME/Music" ;;
+                "Trash")      TARGET_DIR="$HOME/.local/share/Trash/files" ;;
+                *)
+                    FOUND=$(find "$HOME" -maxdepth 6 -type d \
+                        -name "$FOLDER_NAME" 2>/dev/null | head -1)
+                    [[ -d "$FOUND" ]] && TARGET_DIR="$FOUND"
+                    ;;
+            esac
+        fi
+    fi
+fi
+
+# ── Final fallback ────────────────────────────────────────────
+[[ ! -d "$TARGET_DIR" ]] && TARGET_DIR="$HOME"
+
+# ── Open terminal ─────────────────────────────────────────────
+gnome-terminal --working-directory="$TARGET_DIR"

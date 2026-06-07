@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# ============================================================
+#  open-terminal-here  (Ubuntu 22.04 | GNOME | X11 | Nautilus 42)
+#
+#  Opens gnome-terminal at the current Nautilus folder.
+#
+#  Install:
+#    cp open-terminal-here-ubuntu22 ~/.local/bin/open-terminal-here
+#    chmod +x ~/.local/bin/open-terminal-here
+#
+#  Requirements:
+#    sudo apt install xdotool
+#
+#  Add a GNOME custom shortcut with command:
+#    /home/YOUR_USERNAME/.local/bin/open-terminal-here
+# ============================================================
+
+TARGET_DIR="$HOME"
+
+# ── Guard: Wayland not supported ─────────────────────────────
+if [[ "$XDG_SESSION_TYPE" == "wayland" ]]; then
+    notify-send "Open Terminal Here" \
+        "Wayland session detected. This script requires X11.\nLog out and choose 'Ubuntu on Xorg' at the login screen."
+    exit 1
+fi
+
+# ── Guard: required tools ─────────────────────────────────────
+if ! command -v xdotool &>/dev/null; then
+    notify-send "Open Terminal Here" \
+        "xdotool is not installed. Run: sudo apt install xdotool"
+    exit 1
+fi
+
+if ! command -v xprop &>/dev/null; then
+    notify-send "Open Terminal Here" \
+        "xprop is not installed. Run: sudo apt install x11-utils"
+    exit 1
+fi
+
+# ── Guard: Nautilus running? ──────────────────────────────────
+if ! pgrep -x nautilus &>/dev/null; then
+    # Nautilus not open — just open terminal at HOME
+    gnome-terminal --working-directory="$TARGET_DIR"
+    exit 0
+fi
+
+# ── Step 1: Try the last active window ───────────────────────
+# If user clicked Nautilus before pressing shortcut, this is it.
+ACTIVE_ID_HEX=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | awk '{print $NF}')
+ACTIVE_ID_DEC=$(printf "%d" "$ACTIVE_ID_HEX" 2>/dev/null)
+ACTIVE_CLASS=$(xprop -id "$ACTIVE_ID_DEC" WM_CLASS 2>/dev/null | grep -i nautilus)
+
+if [[ -n "$ACTIVE_CLASS" ]]; then
+    FOLDER_NAME=$(xprop -id "$ACTIVE_ID_DEC" _NET_WM_NAME 2>/dev/null | cut -d'"' -f2)
+else
+    # ── Step 2: Scan all Nautilus windows ────────────────────
+    # The real folder window has a title that is NOT "org.gnome.Nautilus"
+    FOLDER_NAME=$(xdotool search --class nautilus 2>/dev/null \
+        | while read -r id; do
+            name=$(xprop -id "$id" _NET_WM_NAME 2>/dev/null | cut -d'"' -f2)
+            if [[ -n "$name" && "$name" != "org.gnome.Nautilus" ]]; then
+                echo "$name"
+                break
+            fi
+          done)
+fi
+
+# ── Step 3: Resolve folder name → full path ──────────────────
+if [[ -n "$FOLDER_NAME" ]]; then
+    case "$FOLDER_NAME" in
+        "Home"|"Files"|"$USER")
+            TARGET_DIR="$HOME"
+            ;;
+        "Desktop")
+            TARGET_DIR="$HOME/Desktop"
+            ;;
+        "Downloads")
+            TARGET_DIR="$HOME/Downloads"
+            ;;
+        "Documents")
+            TARGET_DIR="$HOME/Documents"
+            ;;
+        "Pictures")
+            TARGET_DIR="$HOME/Pictures"
+            ;;
+        "Videos")
+            TARGET_DIR="$HOME/Videos"
+            ;;
+        "Music")
+            TARGET_DIR="$HOME/Music"
+            ;;
+        "Trash"|"trash")
+            TARGET_DIR="$HOME/.local/share/Trash/files"
+            ;;
+        *)
+            # Search HOME up to 6 levels deep
+            FOUND=$(find "$HOME" -maxdepth 6 -type d \
+                -name "$FOLDER_NAME" 2>/dev/null | head -1)
+            # Also check common system dirs
+            if [[ -z "$FOUND" ]]; then
+                FOUND=$(find /opt /srv /var /tmp /etc -maxdepth 4 \
+                    -type d -name "$FOLDER_NAME" 2>/dev/null | head -1)
+            fi
+            # Direct absolute path fallback
+            if [[ -z "$FOUND" && -d "$FOLDER_NAME" ]]; then
+                FOUND="$FOLDER_NAME"
+            fi
+            [[ -d "$FOUND" ]] && TARGET_DIR="$FOUND"
+            ;;
+    esac
+fi
+
+# ── Step 4: Open terminal ─────────────────────────────────────
+gnome-terminal --working-directory="$TARGET_DIR"

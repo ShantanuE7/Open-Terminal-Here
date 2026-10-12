@@ -6,29 +6,22 @@ Open a GNOME Terminal at the current folder shown in Nautilus (Files) using a ke
 
 ## Description
 
-When you press your custom shortcut, this script detects which folder Nautilus is currently showing and opens a terminal directly at that location — no more navigating manually after opening the terminal.
+When you press your shortcut, the script finds the folder Nautilus is showing and opens a terminal in it, so you don't have to `cd` there yourself.
 
 Two versions are provided:
 
-| Script | Ubuntu Version | Session | Nautilus |
-|---|---|---|---|
-| `open-terminal-here-ubuntu22` | Ubuntu 22.04 | X11 (Xorg) | 42.x |
-| `open-terminal-here-ubuntu24` | Ubuntu 24.04 | Wayland / X11 | 46.x |
+| Script | Ubuntu Version | Session | Nautilus | How it runs |
+|---|---|---|---|---|
+| `open-terminal-here-ubuntu22` | Ubuntu 22.04 | X11 / Wayland | 42.x | Nautilus script (shortcut works inside Nautilus) |
+| `open-terminal-here-ubuntu24` | Ubuntu 24.04 | Wayland / X11 | 46.x | GNOME custom shortcut (global) |
 
 ---
 
 ## Requirements
 
 ### Ubuntu 22.04
-- X11 session (not Wayland — select **"Ubuntu on Xorg"** at the login screen)
-- `xdotool` — install with:
-  ```bash
-  sudo apt install xdotool
-  ```
-- `xprop` — included by default, or install with:
-  ```bash
-  sudo apt install x11-utils
-  ```
+- X11 or Wayland session (both work)
+- `python3` and `gnome-terminal` — both installed by default
 
 ### Ubuntu 24.04
 - Wayland or X11 session (both supported)
@@ -41,16 +34,31 @@ Two versions are provided:
 
 ## Installation
 
-**1. Copy the correct script to your local bin:**
+### Ubuntu 22.04
 
-Ubuntu 22.04:
+**1. Install it as a Nautilus script:**
+
 ```bash
-mkdir -p ~/.local/bin
-cp open-terminal-here-ubuntu22 ~/.local/bin/open-terminal-here
-chmod +x ~/.local/bin/open-terminal-here
+mkdir -p ~/.local/share/nautilus/scripts ~/.config/nautilus
+cp open-terminal-here-ubuntu22 ~/.local/share/nautilus/scripts/"Open Terminal Here"
+chmod +x ~/.local/share/nautilus/scripts/"Open Terminal Here"
 ```
 
-Ubuntu 24.04:
+**2. Assign a keyboard shortcut inside Nautilus:**
+
+```bash
+echo '<Control><Alt>y Open Terminal Here' >> ~/.config/nautilus/scripts-accels
+nautilus -q   # restart Nautilus so it picks up the script and shortcut
+```
+
+Each line of `scripts-accels` is `<accelerator> <script file name>`. This binds `Ctrl+Alt+Y`. Other examples: `F4`, `<Control><Shift>t`. Don't pick `Ctrl+Alt+T`: GNOME's own terminal shortcut takes it first.
+
+The shortcut works while a Nautilus window is focused. The script is also available from **right-click → Scripts → Open Terminal Here**.
+
+### Ubuntu 24.04
+
+**1. Copy the script to your local bin:**
+
 ```bash
 mkdir -p ~/.local/bin
 cp open-terminal-here-ubuntu24 ~/.local/bin/open-terminal-here
@@ -75,14 +83,15 @@ chmod +x ~/.local/bin/open-terminal-here
 
 ## How It Works
 
-### Ubuntu 22 (X11)
+### Ubuntu 22 (Nautilus script)
 
-Uses X11 window properties to detect the active Nautilus window:
+When Nautilus runs a script from `~/.local/share/nautilus/scripts/`, it sets the environment variable `NAUTILUS_SCRIPT_CURRENT_URI` to the location of the current window (e.g. `file:///home/you/my%20project`).
 
-1. **`_NET_ACTIVE_WINDOW`** — reads the last focused window from the X11 root window. If it belongs to Nautilus, grabs its title (which equals the folder name).
-2. **Window scan** — if Nautilus wasn't the last focused window, scans all windows with class `nautilus` and picks the one whose title is a real folder name (not the generic `org.gnome.Nautilus`).
-3. **Path resolution** — maps the folder name to a full path by checking known XDG directories (Documents, Downloads, etc.) and using `find` to search `$HOME` up to 6 levels deep.
-4. **Fallback** — opens at `$HOME` if nothing is found.
+1. The script URL-decodes that URI into a local path with Python's `urllib.parse`.
+2. It opens `gnome-terminal --working-directory=<path>`.
+3. If the location isn't a local folder (Trash, Recent, a network share such as `sftp://`), or the script wasn't started by Nautilus, it opens at `$HOME`.
+
+Nautilus gives the script the exact path, so there's no guessing from window titles, and two folders with the same name can't be confused.
 
 ### Ubuntu 24 (Wayland)
 
@@ -97,8 +106,8 @@ X11 tools don't work on Wayland, so this version uses four methods in order:
 
 ## Limitations
 
-- **Duplicate folder names** — if two directories share the same name (e.g. `~/projects/bin` and `~/tools/bin`), the script may open the wrong one. This is a limitation of Nautilus not exposing the full path via accessible APIs on these versions.
-- **Ubuntu 22 + Wayland** — not supported. The script will show a notification and exit. Switch to Xorg at the login screen.
+- **Ubuntu 22 shortcut is Nautilus-only.** It works only while a Nautilus window is focused, because the folder path comes from Nautilus itself.
+- **Duplicate folder names (Ubuntu 24, X11 fallback):** if two folders share a name (e.g. `~/projects/bin` and `~/tools/bin`), the script may open the wrong one.
 - **Non-GNOME desktops** — these scripts are written for GNOME + `gnome-terminal`. KDE, XFCE, and other desktops are not supported.
 - **Network/remote paths** — folders mounted via SFTP, SMB, etc. may not resolve correctly.
 
@@ -108,21 +117,17 @@ X11 tools don't work on Wayland, so this version uses four methods in order:
 
 **Terminal opens at home instead of the current folder**
 
-- Make sure Nautilus is open and visible before pressing the shortcut.
-- On Ubuntu 22, confirm you are on X11: `echo $XDG_SESSION_TYPE` should print `x11`.
-- On Ubuntu 24, try navigating to a different folder and pressing the shortcut again — gvfs metadata updates on navigation.
+- On Ubuntu 22, this is expected in Trash, Recent, and network locations, because those aren't local folders.
+- On Ubuntu 24, make sure Nautilus is open, move to a different folder, and press the shortcut again. The gvfs metadata only changes when you change folders.
 
-**"xdotool is not installed" notification appears**
+**Shortcut does nothing (Ubuntu 22)**
 
-```bash
-sudo apt install xdotool
-```
+- Check that **right-click → Scripts → Open Terminal Here** exists. If it doesn't, check the file name and that it is executable.
+- The name in `~/.config/nautilus/scripts-accels` must match the script's file name exactly (`Open Terminal Here`).
+- Restart Nautilus after editing: `nautilus -q`.
+- Make sure Nautilus has focus when you press the key.
 
-**"Wayland session detected" notification appears (Ubuntu 22)**
-
-At the login screen, click the gear icon before signing in and select **Ubuntu on Xorg**.
-
-**Shortcut does nothing**
+**Shortcut does nothing (Ubuntu 24)**
 
 - Check the command path in Settings → Keyboard → Custom Shortcuts.
 - Make sure the script is executable: `chmod +x ~/.local/bin/open-terminal-here`.
@@ -133,7 +138,7 @@ At the login screen, click the gear icon before signing in and select **Ubuntu o
 ## Files
 
 ```
-open-terminal-here-ubuntu22   # Script for Ubuntu 22.04 (X11)
+open-terminal-here-ubuntu22   # Nautilus script for Ubuntu 22.04 (X11/Wayland)
 open-terminal-here-ubuntu24   # Script for Ubuntu 24.04 (Wayland/X11)
 README.md                     # This file
 ```
